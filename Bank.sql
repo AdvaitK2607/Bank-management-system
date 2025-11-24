@@ -1,10 +1,13 @@
--- Create database
 CREATE DATABASE BankDB;
-USE BankDB;
 
--- Customer Table
+USE DATABASE BankDB;
+USE SCHEMA PUBLIC;
+
+------------------------------
+-- Customers Table
+------------------------------
 CREATE TABLE Customers (
-    customer_id INT AUTO_INCREMENT PRIMARY KEY,
+    customer_id INT IDENTITY(1,1) PRIMARY KEY,
     first_name VARCHAR(50),
     last_name VARCHAR(50),
     email VARCHAR(100) UNIQUE,
@@ -13,38 +16,48 @@ CREATE TABLE Customers (
     date_of_birth DATE
 );
 
--- Branch Table
+------------------------------
+-- Branches Table
+------------------------------
 CREATE TABLE Branches (
-    branch_id INT AUTO_INCREMENT PRIMARY KEY,
+    branch_id INT IDENTITY(1,1) PRIMARY KEY,
     branch_name VARCHAR(50),
     location VARCHAR(100)
 );
 
--- Account Table
+------------------------------
+-- Accounts Table
+------------------------------
 CREATE TABLE Accounts (
-    account_id INT AUTO_INCREMENT PRIMARY KEY,
+    account_id INT IDENTITY(1,1) PRIMARY KEY,
     customer_id INT,
     branch_id INT,
-    account_type ENUM('Savings','Current'),
+    account_type VARCHAR(20),   -- No CHECK
     balance DECIMAL(15,2) DEFAULT 0,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP(),
     FOREIGN KEY (customer_id) REFERENCES Customers(customer_id),
     FOREIGN KEY (branch_id) REFERENCES Branches(branch_id)
 );
 
--- Transaction Table
+
+------------------------------
+-- Transactions Table
+------------------------------
 CREATE TABLE Transactions (
-    transaction_id INT AUTO_INCREMENT PRIMARY KEY,
+    transaction_id INT IDENTITY(1,1) PRIMARY KEY,
     account_id INT,
-    transaction_type ENUM('Deposit','Withdrawal','Transfer'),
+    transaction_type VARCHAR(20),  -- No CHECK
     amount DECIMAL(15,2),
-    transaction_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    transaction_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP(),
     FOREIGN KEY (account_id) REFERENCES Accounts(account_id)
 );
 
--- Loan Table
+
+------------------------------
+-- Loans Table
+------------------------------
 CREATE TABLE Loans (
-    loan_id INT AUTO_INCREMENT PRIMARY KEY,
+    loan_id INT IDENTITY(1,1) PRIMARY KEY,
     customer_id INT,
     branch_id INT,
     loan_type VARCHAR(50),
@@ -56,9 +69,11 @@ CREATE TABLE Loans (
     FOREIGN KEY (branch_id) REFERENCES Branches(branch_id)
 );
 
--- Employee Table
+------------------------------
+-- Employees Table
+------------------------------
 CREATE TABLE Employees (
-    employee_id INT AUTO_INCREMENT PRIMARY KEY,
+    employee_id INT IDENTITY(1,1) PRIMARY KEY,
     first_name VARCHAR(50),
     last_name VARCHAR(50),
     branch_id INT,
@@ -66,82 +81,112 @@ CREATE TABLE Employees (
     FOREIGN KEY (branch_id) REFERENCES Branches(branch_id)
 );
 
--- Branches
+------------------------------
+-- Insert Rows
+------------------------------
 INSERT INTO Branches(branch_name, location) VALUES
-('Central', 'Mumbai'), 
+('Central', 'Mumbai'),
 ('North', 'Delhi');
 
--- Customers
 INSERT INTO Customers(first_name, last_name, email, phone, address, date_of_birth) VALUES
 ('Advait','Kulkarni','advait@gmail.com','9876543210','Mumbai, India','2000-05-10'),
 ('Rohan','Sharma','rohan@gmail.com','9123456780','Delhi, India','1995-08-22');
 
--- Accounts
 INSERT INTO Accounts(customer_id, branch_id, account_type, balance) VALUES
 (1, 1, 'Savings', 50000),
 (2, 2, 'Current', 100000);
 
--- Transactions
 INSERT INTO Transactions(account_id, transaction_type, amount) VALUES
 (1, 'Deposit', 10000),
 (1, 'Withdrawal', 5000),
 (2, 'Deposit', 20000);
 
--- Loans
 INSERT INTO Loans(customer_id, branch_id, loan_type, loan_amount, interest_rate, start_date, end_date) VALUES
 (1, 1, 'Home', 500000, 6.5, '2025-01-01', '2035-01-01'),
 (2, 2, 'Car', 300000, 7.0, '2025-03-01', '2030-03-01');
 
--- Procedure to deposit money
-DELIMITER //
-CREATE PROCEDURE deposit_money(IN acc_id INT, IN amt DECIMAL(15,2))
+------------------------------------------------------
+-- Stored Procedure: deposit_money (Snowflake Scripting)
+------------------------------------------------------
+CREATE OR REPLACE PROCEDURE deposit_money(acc_id INT, amt DECIMAL(15,2))
+RETURNS STRING
+LANGUAGE SQL
+AS
 BEGIN
     UPDATE Accounts SET balance = balance + amt WHERE account_id = acc_id;
-    INSERT INTO Transactions(account_id, transaction_type, amount) VALUES (acc_id, 'Deposit', amt);
-END //
-DELIMITER ;
 
--- Procedure to withdraw money
-DELIMITER //
-CREATE PROCEDURE withdraw_money(IN acc_id INT, IN amt DECIMAL(15,2))
+    INSERT INTO Transactions(account_id, transaction_type, amount)
+    VALUES (acc_id, 'Deposit', amt);
+
+    RETURN 'Deposit successful';
+END;
+
+------------------------------------------------------
+-- Stored Procedure: withdraw_money
+------------------------------------------------------
+CREATE OR REPLACE PROCEDURE withdraw_money(acc_id INT, amt DECIMAL(15,2))
+RETURNS STRING
+LANGUAGE SQL
+AS
+DECLARE
+    current_balance DECIMAL(15,2);
 BEGIN
-    DECLARE current_balance DECIMAL(15,2);
-    SELECT balance INTO current_balance FROM Accounts WHERE account_id = acc_id;
-    IF current_balance >= amt THEN
-        UPDATE Accounts SET balance = balance - amt WHERE account_id = acc_id;
-        INSERT INTO Transactions(account_id, transaction_type, amount) VALUES (acc_id, 'Withdrawal', amt);
+    SELECT balance
+    INTO :current_balance
+    FROM Accounts
+    WHERE account_id = acc_id;
+
+    IF (current_balance >= amt) THEN
+        UPDATE Accounts 
+        SET balance = balance - amt 
+        WHERE account_id = acc_id;
+
+        INSERT INTO Transactions(account_id, transaction_type, amount)
+        VALUES (acc_id, 'Withdrawal', amt);
+
+        RETURN 'Withdrawal successful';
     ELSE
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Insufficient balance';
+        RETURN 'Insufficient balance';
     END IF;
-END //
-DELIMITER ;
+END;
 
--- Trigger to prevent negative balance
-DELIMITER //
-CREATE TRIGGER prevent_negative_balance
-BEFORE UPDATE ON Accounts
-FOR EACH ROW
+CREATE OR REPLACE STREAM account_stream
+ON TABLE Accounts
+SHOW_INITIAL_ROWS = FALSE;
+
+CREATE OR REPLACE TABLE BalanceViolations (
+    violation_time TIMESTAMP,
+    account_id INT,
+    old_balance DECIMAL(15,2),
+    new_balance DECIMAL(15,2)
+);
+
+CREATE OR REPLACE TASK check_negative_balance
+WAREHOUSE = COMPUTE_WH
+SCHEDULE = '1 MINUTE'
+AS
 BEGIN
-    IF NEW.balance < 0 THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Balance cannot be negative';
-    END IF;
-END //
-DELIMITER ;
+    -- Log violations
+    INSERT INTO BalanceViolations(violation_time, account_id, old_balance, new_balance)
+    SELECT CURRENT_TIMESTAMP, account_id, metadata$old:balance::DECIMAL, balance
+    FROM account_stream
+    WHERE balance < 0;
 
--- View all accounts of a customer
-SELECT * FROM Accounts WHERE customer_id = 1;
+    -- Fix negative balances
+    UPDATE Accounts
+    SET balance = 0
+    WHERE account_id IN (
+        SELECT account_id 
+        FROM account_stream 
+        WHERE balance < 0
+    );
+END;
 
--- View transaction history
-SELECT * FROM Transactions WHERE account_id = 1 ORDER BY transaction_date DESC;
 
--- View active loans for a customer
-SELECT * FROM Loans WHERE customer_id = 1;
+ALTER TASK check_negative_balance RESUME;
 
--- Calculate total deposits in a branch
-SELECT SUM(amount) AS total_deposits
-FROM Transactions t
-JOIN Accounts a ON t.account_id = a.account_id
-WHERE a.branch_id = 1 AND t.transaction_type='Deposit';
+
+
 
 
 
