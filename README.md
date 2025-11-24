@@ -1,8 +1,3 @@
-Here is a clean, polished **GitHub README.md** for your Snowflake Banking System project.
-No triggers mentioned, fully professional, and ready to upload.
-
----
-
 # 📘 **Bank Management System – Snowflake Implementation**
 
 A fully designed and cloud-optimized **Bank Management System** built on **Snowflake**, demonstrating end-to-end database modeling, automation, and data quality enforcement for core banking operations.
